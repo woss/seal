@@ -61,13 +61,15 @@ describe('digestExtFile', () => {
     const data = text('external payload');
     const b64 = await digestExtFile(data, 'sha256:base64');
     const hex = await digestExtFile(data, 'sha256:hex');
-    expect(b64.digest).toBeDefined();
-    expect(hex.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(b64.digest).toBe('2jsxQktbBPVIzcs5yz1fWoox7dnxLRvfu4y0ukmFGRQ=');
+    expect(hex.digest).toBe('da3b31424b5b04f548cdcb39cb3d5f5a8a31edd9f12d1bdfbb8cb4ba49851914');
     expect(b64.error).toBeUndefined();
   });
 
   it('rejects unsupported algorithms and encodings', async () => {
     expect((await digestExtFile(text('x'), 'md5:base64')).error).toBeDefined();
+    expect((await digestExtFile(text('x'), 'sha1:base64')).error).toBeDefined();
+    expect((await digestExtFile(text('x'), 'sha224:base64')).error).toBeDefined();
     expect((await digestExtFile(text('x'), 'sha256:base32')).error).toBeDefined();
   });
 });
@@ -108,9 +110,21 @@ describe('checkExternalFiles: the seven spec states', () => {
     expect(res[0]!.state).toBe('Inaccessible');
   });
 
-  it('Present (file exists, no extd digest)', async () => {
+  it('Present when the file exists and there is no extd digest', async () => {
     const res = await checkExternalFiles({ exta: 'sha256:base64', 'ext.f': 'f.bin' }, mapReader({ 'f.bin': payload }));
     expect(res[0]!.state).toBe('Present');
+    expect(res[0]!.detail).toBe('no extd digest to validate');
+  });
+
+  it('Missing for a no-digest entry whose file does not exist (reader provided)', async () => {
+    const res = await checkExternalFiles({ exta: 'sha256:base64', 'ext.f': 'gone.bin' }, mapReader({}));
+    expect(res[0]!.state).toBe('Missing');
+  });
+
+  it('Present is unchecked when no reader is provided', async () => {
+    const res = await checkExternalFiles({ exta: 'sha256:base64', 'ext.f': 'f.bin' });
+    expect(res[0]!.state).toBe('Present');
+    expect(res[0]!.detail).toContain('no file reader provided');
   });
 
   it('Unknown (digest without filename)', async () => {
@@ -134,6 +148,14 @@ describe('checkExternalFiles: the seven spec states', () => {
       ['bsl', 'Error', 'backslash path notation'],
       ['empty', 'Error', 'empty filename'],
     ]);
+  });
+
+  it('digest may precede filename (attribute order is not semantic)', async () => {
+    const res = await checkExternalFiles(
+      { exta: 'sha256:base64', 'extd.f': await goodDigest(), 'ext.f': 'f.bin' },
+      mapReader({ 'f.bin': payload }),
+    );
+    expect(res[0]!.state).toBe('Matched');
   });
 
   it('Error: duplicate labels', async () => {
@@ -254,6 +276,15 @@ describe('validation-status taxonomy (spec §Validation Status)', () => {
     expect(res.valid).toBe(true);
     expect(res.auth).toBe(false);
     expect(res.status).toBe('Unattributable');
+  });
+
+  it('b= with a negative anchor is an invalid range (would hash zero padding)', async () => {
+    for (const spec of ['-50~S,s~f', 'F-30~S,s~f', 'F~S,-50~f']) {
+      const body = text(`body<seal seal="1" ka="rsa" da="sha256" sf="date:base64" b="${spec}" d="x.example" s="20240601120000:QUFBQQ" />`);
+      const [r] = await seal.validateBuffer(body, 'a.txt', { dnsOverride: 'seal=1 ka=rsa p=aGVsbG8=' });
+      expect(r.status).toBe('Invalid/Malformed');
+      expect(r.error).toContain('outside file');
+    }
   });
 
   it('Invalid/Unauthenticated (exclusion covers the SEAL record itself)', async () => {

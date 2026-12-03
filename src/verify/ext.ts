@@ -48,7 +48,8 @@ function parseExta(exta: string | undefined): ExtaSpec | null {
   if (!exta) {return null;}
   const [algName, encoding = 'base64'] = exta.split(':');
   const hashAlg = mapDigestAlg(algName);
-  if (!hashAlg || hashAlg === 'SHA-224') {return { hashAlg: '', encoding: 'base64', error: `unsupported exta algorithm: ${algName}` };}
+  if (!hashAlg || hashAlg === 'SHA-1') {return { hashAlg: '', encoding: 'base64', error: `unsupported exta algorithm: ${algName} (spec supports sha256/sha384/sha512)` };}
+  if (hashAlg === 'SHA-224') {return { hashAlg: '', encoding: 'base64', error: 'WebCrypto has no SHA-224' };}
   if (encoding !== 'base64' && encoding !== 'hex') {return { hashAlg: '', encoding: 'base64', error: `unsupported exta encoding: ${encoding}` };}
   return { hashAlg, encoding, error: null };
 }
@@ -70,7 +71,8 @@ function pathError(filename: string): string | null {
   if (!filename) {return 'empty filename';}
   if (filename.startsWith('/') || /^[A-Za-z]:/.test(filename)) {return 'absolute path';}
   if (filename.includes('\\')) {return 'backslash path notation';}
-  if (filename.split('/').includes('..')) {return 'upward traversal';}
+  // Windows normalizes trailing dots/spaces away, so '.. ' traverses there.
+  if (filename.split('/').some((seg) => seg.trim() === '..')) {return 'upward traversal';}
   return null;
 }
 
@@ -94,7 +96,10 @@ function collectEntries(fields: SealRecordFields, duplicateFields: string[] | un
     if (key.startsWith('ext.')) {
       const label = key.slice(4);
       if (!/^[A-Za-z0-9._+-]*$/.test(label)) {continue;}
-      map.set(label, { label, filename: fields[key], duplicated: false });
+      // Merge — attribute order is not semantic: extd.<label> may come first.
+      const e = map.get(label) || { label, duplicated: false };
+      e.filename = fields[key];
+      map.set(label, e);
     } else if (key.startsWith('extd.')) {
       const label = key.slice(5);
       if (!/^[A-Za-z0-9._+-]*$/.test(label)) {continue;}
@@ -159,9 +164,25 @@ export async function checkExternalFiles(
       results.push({ label: e.label, filename: e.filename, state: 'Error', detail: pathErr });
       continue;
     }
-    // Filename present without a digest: Present (warn: not validated).
+    // Filename present without a digest: check existence (spec: Present
+    // requires the file to exist), then report not-validated.
     if (e.digest === undefined) {
-      results.push({ label: e.label, filename: e.filename, state: 'Present', detail: 'no extd digest to validate' });
+      if (!readFile) {
+        results.push({ label: e.label, filename: e.filename, state: 'Present', detail: 'existence unchecked — no file reader provided' });
+        continue;
+      }
+      let read: ExtFileRead;
+      try {
+        read = await readFile(e.filename);
+      } catch {
+        read = { status: 'inaccessible' };
+      }
+      results.push({
+        label: e.label,
+        filename: e.filename,
+        state: 'data' in read ? 'Present' : read.status === 'missing' ? 'Missing' : 'Inaccessible',
+        detail: 'data' in read ? 'no extd digest to validate' : undefined,
+      });
       continue;
     }
     // File + digest: read and compare.
@@ -204,7 +225,7 @@ export function formatExternalFiles(results: ExtFileResult[], signatureValid: bo
   lines.push("The SEAL signature's external files:");
   for (const r of results) {
     const name = r.filename ?? '<digest only>';
-    lines.push(`  - ${r.state}${r.detail ? ` (${r.detail})` : ''}: ${sanitize(name)}`);
+    lines.push(`  - ${r.state}${r.detail ? ` (${sanitize(r.detail)})` : ''}: ${sanitize(name)}`);
   }
   return lines.join('\n');
 }

@@ -62,8 +62,14 @@ function renderExtraFields(extra: Record<string, string> | undefined): string {
     if (!/^[A-Za-z][A-Za-z0-9._+-]*$/.test(key)) {
       throw new Error(`invalid extra field name: ${JSON.stringify(key)} (spec field-name grammar)`);
     }
-    if (key in RESERVED_FIELDS) {
+    if (Object.hasOwn(RESERVED_FIELDS, key)) {
       throw new Error(`extra field collides with a field sealSign emits: ${key}`);
+    }
+    if (value.includes('\\')) {
+      // The record parser treats \ as an escape — a raw backslash value would
+      // not round-trip (and a trailing \ breaks the record). Spec ext paths
+      // use "/" anyway.
+      throw new Error(`extra field ${key}: value contains a backslash, which the record grammar cannot round-trip`);
     }
     out += ` ${key}="${xmlEscape(value)}"`;
   }

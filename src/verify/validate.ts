@@ -19,8 +19,10 @@ export interface SealValidateOptions {
   dnsOverrideMap?: Record<string, string | SealDnsOverride | Array<string | SealDnsOverride>>;
   /**
    * File reader for `ext=` external-file entries (spec §External File
-   * Support). Node fs / browser fetch / test stub. Without one, records
-   * referencing external files report each entry `Inaccessible`.
+   * Support). Node fs / browser fetch / test stub. When omitted,
+   * `result.externalFiles` is not computed at all (only a direct
+   * `checkExternalFiles()` call without a reader reports entries
+   * `Inaccessible`).
    */
   externalFileReader?: ExtFileReader;
   /**
@@ -183,6 +185,12 @@ function dnsRecordMatches(recFields: SealRecordFields, dnsFields: SealRecordFiel
   return true;
 }
 
+/** Spec §DNS Revocation: r= is ISO 8601 ("2024-04-03T12:34:56"); the C reference
+ * compares digit-normalized strings. Signature timestamps are digit strings. */
+function normalizeDate(s: string): string {
+  return s.replaceAll(/\D/g, '');
+}
+
 /** Revocation check (mirrors _SealValidateRevoke). */
 function isRevoked(sigdate: string | null, dnsFields: SealRecordFields): boolean {
   if (dnsFields.p === 'revoke') {return true;}
@@ -190,17 +198,25 @@ function isRevoked(sigdate: string | null, dnsFields: SealRecordFields): boolean
   if (r === undefined || r === null) {return false;}
   if (r === '' || r === 'revoke') {return true;} // global revoke
   if (!sigdate) {return true;}
-  // r= is a date string; if sigdate >= r, it's revoked
-  const minLen = Math.min(sigdate.length, r.length);
-  return sigdate.substring(0, minLen) >= r.substring(0, minLen);
+  // r= is a date string; if sigdate >= r, it's revoked. Normalized per spec
+  // §DNS Revocation (ISO 8601); a value with no digits is an invalid date →
+  // explicitly invalid due to revocation (§Metadata Signature to DNS Matching).
+  const rn = normalizeDate(r);
+  if (!rn) {return true;}
+  const sn = normalizeDate(sigdate);
+  const minLen = Math.min(sn.length, rn.length);
+  return sn.substring(0, minLen) >= rn.substring(0, minLen);
 }
 
 /** Spec §Validation Status `Valid/Suspect`: r= is a date that revokes the key AFTER signing. */
 function suspectDateRevoke(sigdate: string | null, dnsFields: SealRecordFields): boolean {
   const r = dnsFields.r;
-  if (!sigdate || !r || r === '' || r === 'revoke' || !/^\d{8,14}$/.test(r)) {return false;}
-  const minLen = Math.min(sigdate.length, r.length);
-  return sigdate.substring(0, minLen) < r.substring(0, minLen);
+  if (!sigdate || !r || r === '' || r === 'revoke') {return false;}
+  const rn = normalizeDate(r);
+  if (!rn) {return false;}
+  const sn = normalizeDate(sigdate);
+  const minLen = Math.min(sn.length, rn.length);
+  return sn.substring(0, minLen) < rn.substring(0, minLen);
 }
 
 /** Complement of the covered ranges within [0, fileLen), sorted. */

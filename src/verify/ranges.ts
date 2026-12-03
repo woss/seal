@@ -140,6 +140,12 @@ export function computeByteRanges(
       if (sum[0] > fileLen || sum[1] > fileLen) {
         return { ranges: null, error: `b="${bSpec}": range ${sum[0]}-${sum[1]} outside file (${fileLen} bytes)` };
       }
+      if (sum[0] < 0 || sum[1] < 0) {
+        // A negative start would hash zero-padded bytes (subarray clamps) —
+        // declared coverage with nothing hashed. Spec: start before file
+        // start is an invalid range.
+        return { ranges: null, error: `b="${bSpec}": range ${sum[0]}-${sum[1]} outside file (${fileLen} bytes)` };
+      }
       if (sum[1] < sum[0]) {
         return { ranges: null, error: `b="${bSpec}": range end (${sum[1]}) before start (${sum[0]})` };
       }

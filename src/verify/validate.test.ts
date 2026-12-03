@@ -85,6 +85,40 @@ describe('validateBuffer — revocation', () => {
     expect(r.revoked).toBe(true);
     expect(r.error).toBe('domain default revoke');
   });
+
+  it('compares ISO 8601 r= dates per spec §DNS Revocation (digit-normalized)', async () => {
+    // Signature (sf=date:base64 embeds a timestamp) BEFORE the ISO revoke date → not revoked.
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const dns = 'seal=1 ka=rsa p=QUJD r=2025-10-01T12:01:02';
+    const [ok] = await validateBuffer(body, 'x.txt', { dnsOverride: dns, verifyOverride: true });
+    expect(ok.revoked).toBe(false);
+
+    // Signature AFTER the ISO revoke date → revoked (raw string compare would miss the '-')
+    const late = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20260326164401:QUJD" b="F~S,s~f" />');
+    const [revoked] = await validateBuffer(late, 'x.txt', { dnsOverride: dns });
+    expect(revoked.revoked).toBe(true);
+    expect(revoked.status).toBe('Invalid/Revoked');
+  });
+
+  it('flags Valid/Suspect for an ISO 8601 r= date after signing', async () => {
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const [r] = await validateBuffer(body, 'x.txt', {
+      dnsOverride: 'seal=1 ka=rsa p=QUJD r=2025-10-01T12:01:02',
+      verifyOverride: true,
+    });
+    expect(r.valid).toBe(true);
+    expect(r.status).toBe('Valid/Suspect');
+  });
+
+  it('revokes when r= has an invalid date string (spec: explicitly invalid)', async () => {
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const [r] = await validateBuffer(body, 'x.txt', {
+      dnsOverride: 'seal=1 ka=rsa p=QUJD r=banana',
+      verifyOverride: true,
+    });
+    expect(r.revoked).toBe(true);
+    expect(r.status).toBe('Invalid/Revoked');
+  });
 });
 
 describe('validateBuffer — DNS matching and multi-record fallback', () => {
