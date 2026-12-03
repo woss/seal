@@ -27,6 +27,8 @@ export interface SealParsedRecord {
   /** Absolute offsets of the s= value, or -1 when the record has no s= field. */
   rawSigStart: number;
   rawSigEnd: number;
+  /** Field names seen more than once (spec §ext: duplicate labels are an error). */
+  duplicateFields: string[];
 }
 
 function isAlpha(c: number): boolean {
@@ -34,6 +36,10 @@ function isAlpha(c: number): boolean {
 }
 function isAlNum(c: number): boolean {
   return isAlpha(c) || (c >= 0x30 && c <= 0x39);
+}
+/** Field-name continuation per spec §ext: labels use [A-Za-z0-9._+-] (e.g. `ext.science`, `ext...data`). */
+function isFieldChar(c: number): boolean {
+  return isAlNum(c) || c === 0x2e || c === 0x5f || c === 0x2b || c === 0x2d;
 }
 
 /**
@@ -108,6 +114,8 @@ export function parseSEALRecord(bytes: Uint8Array, byteOffset: number, xmlMode: 
   const fields: SealRecordFields = {};
   let rawSigStart = -1,
     rawSigEnd = -1;
+  const seenFields = new Set<string>();
+  const duplicateFields: string[] = [];
   const lim = bytes.length;
 
   // State machine: look for attribute=value pairs
@@ -158,10 +166,10 @@ export function parseSEALRecord(bytes: Uint8Array, byteOffset: number, xmlMode: 
       }
     }
 
-    // Read field name  (must be alphanumeric)
+    // Read field name  (must start alphabetic; continuation set per spec §ext)
     if (!isAlpha(bytes[i])) {return null;}
     const fieldStart = i;
-    while (i < lim && isAlNum(bytes[i])) {i++;}
+    while (i < lim && isFieldChar(bytes[i])) {i++;}
     const fieldName = dec.decode(bytes.subarray(fieldStart, i));
 
     if (i >= lim || bytes[i] !== 0x3d) {return null;} // must be followed by =
@@ -228,6 +236,8 @@ export function parseSEALRecord(bytes: Uint8Array, byteOffset: number, xmlMode: 
     }
 
     // Warn on duplicate but allow the last one to win (matches C behavior)
+    if (seenFields.has(fieldName)) {duplicateFields.push(fieldName);}
+    seenFields.add(fieldName);
     fields[fieldName] = decodedVal;
 
     // After value, check for termination
@@ -261,6 +271,7 @@ export function parseSEALRecord(bytes: Uint8Array, byteOffset: number, xmlMode: 
     recEnd: i - byteOffset, // relative, matches @RecEnd
     rawSigStart,
     rawSigEnd,
+    duplicateFields,
   };
 }
 

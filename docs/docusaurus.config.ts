@@ -76,7 +76,7 @@ const config: Config = {
             { label: 'GitHub', href: 'https://github.com/woss/seal' },
             {
               label: 'SEAL Specification',
-              href: 'https://github.com/hackerfactor/SEAL/blob/main/SPECIFICATION.md',
+              href: 'https://github.com/hackerfactor/SEAL/blob/master/SPECIFICATION.md',
             },
           ],
         },

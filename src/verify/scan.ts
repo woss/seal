@@ -33,6 +33,7 @@ export function scanBlock(allBytes: Uint8Array, start: number, end: number): Sea
       recEnd: r.recEnd, // relative
       rawSigStart: r.rawSigStart + start,
       rawSigEnd: r.rawSigEnd + start,
+      duplicateFields: r.duplicateFields,
     });
   }
   return out;
@@ -627,6 +628,7 @@ export function scanZIP(bytes: Uint8Array): SealScanRecord[] {
         recEnd: r.recEnd,
         rawSigStart: r.rawSigStart + commentLocalStart,
         rawSigEnd: r.rawSigEnd + commentLocalStart,
+        duplicateFields: r.duplicateFields,
       });
     }
 

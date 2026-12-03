@@ -85,6 +85,40 @@ describe('validateBuffer — revocation', () => {
     expect(r.revoked).toBe(true);
     expect(r.error).toBe('domain default revoke');
   });
+
+  it('compares ISO 8601 r= dates per spec §DNS Revocation (digit-normalized)', async () => {
+    // Signature (sf=date:base64 embeds a timestamp) BEFORE the ISO revoke date → not revoked.
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const dns = 'seal=1 ka=rsa p=QUJD r=2025-10-01T12:01:02';
+    const [ok] = await validateBuffer(body, 'x.txt', { dnsOverride: dns, verifyOverride: true });
+    expect(ok.revoked).toBe(false);
+
+    // Signature AFTER the ISO revoke date → revoked (raw string compare would miss the '-')
+    const late = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20260326164401:QUJD" b="F~S,s~f" />');
+    const [revoked] = await validateBuffer(late, 'x.txt', { dnsOverride: dns });
+    expect(revoked.revoked).toBe(true);
+    expect(revoked.status).toBe('Invalid/Revoked');
+  });
+
+  it('flags Valid/Suspect for an ISO 8601 r= date after signing', async () => {
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const [r] = await validateBuffer(body, 'x.txt', {
+      dnsOverride: 'seal=1 ka=rsa p=QUJD r=2025-10-01T12:01:02',
+      verifyOverride: true,
+    });
+    expect(r.valid).toBe(true);
+    expect(r.status).toBe('Valid/Suspect');
+  });
+
+  it('revokes when r= has an invalid date string (spec: explicitly invalid)', async () => {
+    const body = te.encode('<seal seal="1" d="example.com" ka="rsa" sf="date:base64" s="20240326164401:QUJD" b="F~S,s~f" />');
+    const [r] = await validateBuffer(body, 'x.txt', {
+      dnsOverride: 'seal=1 ka=rsa p=QUJD r=banana',
+      verifyOverride: true,
+    });
+    expect(r.revoked).toBe(true);
+    expect(r.status).toBe('Invalid/Revoked');
+  });
 });
 
 describe('validateBuffer — DNS matching and multi-record fallback', () => {
@@ -280,9 +314,11 @@ describe('validateBuffer — warnings and byte descriptions', () => {
   });
 
   it('appends the non-finalizing note for partial coverage', async () => {
-    // b=F~S ends the digest at the signature start — the trailing bytes are
-    // outside coverage, so the record must not claim finalization.
-    const body = te.encode(rec('QUJD', 'F~S') + 'trailing');
+    // b=F~S,s~f-8 covers the record but stops 8 bytes (the 'trailing' tail)
+    // short of EOF, so the record must not claim finalization. (b=F~S alone
+    // is Invalid/Unauthenticated: it leaves the record's own tail unhashed —
+    // spec §Validation Status.)
+    const body = te.encode(rec('QUJD', 'F~S,s~f-8') + 'trailing');
     const [r] = await validateBuffer(body, 'x.txt', {
       dnsOverride: 'seal=1 ka=rsa p=QUJD',
       verifyOverride: true,
@@ -290,35 +326,31 @@ describe('validateBuffer — warnings and byte descriptions', () => {
     expect(r.fields.byteDesc).toContain('data may be appended');
   });
 
-  it('describes end-side previous-signature tokens (F~p, F~P) on record 2', async () => {
+  it('rejects end-side previous-signature tokens (F~p, F~P) on record 2 — record bytes unhashed', async () => {
     const one = rec('QUJD');
-    const body = te.encode(one + '  ' + rec('QUJD', 'F~p').replace('s="QUJD"', 's="QUJE"'));
-    const results = await validateBuffer(body, 'x.txt', {
+    const results = await validateBuffer(te.encode(one + '  ' + rec('QUJD', 'F~p')), 'x.txt', {
       dnsOverride: 'seal=1 ka=rsa p=QUJD',
       verifyOverride: true,
     });
-    expect(results[1]!.fields.byteDesc).toMatch(/Start of file to end of previous signature/);
+    expect(results).toHaveLength(2);
+    expect(results[1]!.status).toBe('Invalid/Unauthenticated');
+    expect(results[1]!.error).toBe('exclusion range covers part of the SEAL record');
 
-    const body2 = te.encode(one + '  ' + rec('QUJD', 'F~P').replace('s="QUJD"', 's="QUJE"'));
-    const results2 = await validateBuffer(body2, 'x.txt', {
+    const results2 = await validateBuffer(te.encode(one + '  ' + rec('QUJD', 'F~P')), 'x.txt', {
       dnsOverride: 'seal=1 ka=rsa p=QUJD',
       verifyOverride: true,
     });
-    expect(results2[1]!.fields.byteDesc).toMatch(/Start of file to start of previous signature/);
+    expect(results2[1]!.status).toBe('Invalid/Unauthenticated');
   });
 });
 
 describe('validateBuffer — byte descriptions (token matrix)', () => {
-  const cases: Array<[string, RegExp]> = [
+  // Self-covering specs: byte descriptions still resolve.
+  const covering: Array<[string, RegExp]> = [
     ['P~f', /Start of previous signature to end of file/],
     ['p~f', /End of previous signature to end of file/],
-    ['S~f', /Start of signature to end of file/],
-    ['s~f', /End of signature to end of file/],
-    ['F~s', /Start of file to end of signature/],
-    ['F~S', /Start of file to start of signature/],
-    ['10~f', /Absolute offset to end of file/],
   ];
-  for (const [spec, desc] of cases) {
+  for (const [spec, desc] of covering) {
     it(`b=${spec}`, async () => {
       const body = te.encode(rec('QUJD', spec));
       const [r] = await validateBuffer(body, 'x.txt', {
@@ -329,19 +361,29 @@ describe('validateBuffer — byte descriptions (token matrix)', () => {
     });
   }
 
+  // Specs leaving part of the record itself outside the hash are hard errors
+  // (spec v1.2.12 §Validation Status: Invalid/Unauthenticated).
+  const uncovering = ['S~f', 's~f', 'F~s', 'F~S', '10~f'];
+  for (const spec of uncovering) {
+    it(`b=${spec} → Invalid/Unauthenticated`, async () => {
+      const body = te.encode(rec('QUJD', spec));
+      const [r] = await validateBuffer(body, 'x.txt', {
+        dnsOverride: 'seal=1 ka=rsa p=QUJD',
+        verifyOverride: true,
+      });
+      expect(r.status).toBe('Invalid/Unauthenticated');
+      expect(r.error).toBe('exclusion range covers part of the SEAL record');
+    });
+  }
+
   it('replaces the description with an absolute marker for an end-side literal', async () => {
-    const body = te.encode(rec('QUJD', 'F~10'));
+    // Record offset from file start so the [0,10) head gap does not cover it.
+    const body = te.encode('x'.repeat(30) + rec('QUJD', '10~f'));
     const [r] = await validateBuffer(body, 'x.txt', {
       dnsOverride: 'seal=1 ka=rsa p=QUJD',
       verifyOverride: true,
     });
     expect(r.fields.byteDesc).toMatch(/^Absolute offset/);
-  });
-
-  it('appends the start-of-file note for an end-side F literal', async () => {
-    const body = te.encode(rec('QUJD', 'F~F+9'));
-    const [r] = await validateBuffer(body, 'x.txt', { dnsOverride: 'seal=1 ka=rsa p=QUJD' });
-    expect(r.fields.byteDesc).toContain('start of file');
   });
 });
 

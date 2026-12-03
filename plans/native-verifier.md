@@ -18,7 +18,7 @@ however, is a 2,006-line verbatim copy of upstream's `hackerfactor/SEAL-JS` brow
 global (`globalThis.SEAL`) and surfaced through a typed facade in `src/seal.ts`.
 
 Direction from the maintainer (2026-11-13): **seal-ts implements everything from the
-specification natively. No vendored code.** Spec: [SEAL v1.2.12 SPECIFICATION.md](https://github.com/hackerfactor/SEAL/blob/main/SPECIFICATION.md).
+specification natively. No vendored code.** Spec: [SEAL v1.2.12 SPECIFICATION.md](https://github.com/hackerfactor/SEAL/blob/master/SPECIFICATION.md).
 
 Facts that shape the work:
 
@@ -108,7 +108,7 @@ Documented in the rewritten verify doc so the gap is a stated limitation, not si
 ### Behavior kept identical
 
 Provenance note: with the vendor pin gone, these constants' authority is the spec
-([SEAL v1.2.12](https://github.com/hackerfactor/SEAL/blob/main/SPECIFICATION.md)), not the
+([SEAL v1.2.12](https://github.com/hackerfactor/SEAL/blob/master/SPECIFICATION.md)), not the
 deleted file — each bullet cites its spec anchor.
 
 - DoH resolver chain and 5 s aborts (same order, same fallbacks; validation procedure per spec
