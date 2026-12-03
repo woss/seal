@@ -23,6 +23,12 @@ export interface SealSignOptions {
   timestamp?: string;
   /** Signature value encoding (sf=). Default: base64. */
   sigFormat?: 'base64' | 'hex';
+  /**
+   * Extra record attributes, e.g. external-file fields (`exta=`, `ext.<label>`,
+   * `extd.<label>`) for multi-file signing — use digestExtFile() to compute
+   * the `extd` values. Keys must not collide with the fields sealSign emits.
+   */
+  extraFields?: Record<string, string>;
 }
 
 /** Result of a successful {@link sealSign} call: the record string and the embedded container. */
@@ -45,6 +51,25 @@ function xmlEscape(s: string): string {
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
 
+/** Fields buildRecord emits itself; extraFields must not shadow them. */
+const RESERVED_FIELDS: Record<string, true> = { seal: true, d: true, ka: true, da: true, sf: true, id: true, uid: true, b: true, s: true };
+
+/** Render extraFields as record attributes; throws on bad keys (parser grammar / reserved). */
+function renderExtraFields(extra: Record<string, string> | undefined): string {
+  if (!extra) {return '';}
+  let out = '';
+  for (const [key, value] of Object.entries(extra)) {
+    if (!/^[A-Za-z][A-Za-z0-9._+-]*$/.test(key)) {
+      throw new Error(`invalid extra field name: ${JSON.stringify(key)} (spec field-name grammar)`);
+    }
+    if (key in RESERVED_FIELDS) {
+      throw new Error(`extra field collides with a field sealSign emits: ${key}`);
+    }
+    out += ` ${key}="${xmlEscape(value)}"`;
+  }
+  return out;
+}
+
 function buildRecord(
   domain: string,
   ka: SealKeyAlg,
@@ -53,10 +78,12 @@ function buildRecord(
   sigB64: string,
   spec: string,
   sf: string,
+  extraAttrs = '',
 ): string {
   const attrs =
     `<seal seal="1" d="${xmlEscape(domain)}" ka="${ka}" da="sha256" sf="${sf}"` +
     (id !== undefined ? ` id="${xmlEscape(id)}" uid="${xmlEscape(id)}"` : '') +
+    extraAttrs +
     ` b="${spec}" s="`;
   return attrs + ts + ':' + sigB64 + '" />';
 }
@@ -194,7 +221,8 @@ export async function sealSign(container: Uint8Array, opts: SealSignOptions): Pr
   // placeholder pass and the final embed (JPEG COM length, PNG chunk length
   // and chunk CRC), which would make the digest unverifiable.
   const placeholder = 'AAAA';
-  const probe = embed(container, buildRecord(opts.domain, alg, opts.id, ts, placeholder, 'F~S,s~f', sf));
+  const extraAttrs = renderExtraFields(opts.extraFields);
+  const probe = embed(container, buildRecord(opts.domain, alg, opts.id, ts, placeholder, 'F~S,s~f', sf, extraAttrs));
   const recStart = probe.recOffset;
   const spec =
     formatName === 'text'
@@ -203,11 +231,11 @@ export async function sealSign(container: Uint8Array, opts: SealSignOptions): Pr
         ? `${recStart}~S,s~f`
         : `${recStart}~S,s~s+4,s+8~f`; // also skip the 4 CRC bytes after the record
 
-  const first = embed(container, buildRecord(opts.domain, alg, opts.id, ts, placeholder, spec, sf));
+  const first = embed(container, buildRecord(opts.domain, alg, opts.id, ts, placeholder, spec, sf, extraAttrs));
   // The validator's rawSigStart/rawSigEnd span the ENTIRE s= value including
   // the timestamp prefix (decodeSig strips it later), so the spec's S/s
   // anchors resolve to the value start/end.
-  const headLen = buildRecord(opts.domain, alg, opts.id, ts, '', spec, sf).lastIndexOf('s="') + 3;
+  const headLen = buildRecord(opts.domain, alg, opts.id, ts, '', spec, sf, extraAttrs).lastIndexOf('s="') + 3;
   const sigStart = recStart + headLen;
   const sigEnd = sigStart + ts.length + 1 + placeholder.length;
 
@@ -241,7 +269,7 @@ export async function sealSign(container: Uint8Array, opts: SealSignOptions): Pr
   // s= value and EOF are fixed text and windows are EOF-anchored, so a
   // different signature length than the placeholder's is safe.
   const sigValue = opts.sigFormat === 'hex' ? signature.toHex() : toB64(signature);
-  const record = buildRecord(opts.domain, alg, opts.id, ts, sigValue, spec, sf);
+  const record = buildRecord(opts.domain, alg, opts.id, ts, sigValue, spec, sf, extraAttrs);
   const final = embed(container, record);
   return { record, embedded: final.bytes, format: formatName };
 }

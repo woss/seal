@@ -17,8 +17,10 @@ import { validateBuffer } from './verify/validate.js';
 /** A `<seal ... />` record located in a scanned buffer, with offsets for signature blanking. */
 export type SealRecord = SealScanRecord;
 
+export type { ExtFileRead, ExtFileReader, ExtFileResult, ExtFileState } from './verify/ext.js';
+export { checkExternalFiles, digestExtFile, formatExternalFiles } from './verify/ext.js';
 export type { SealParsedRecord } from './verify/parse.js';
-export type { SealDnsOverride, SealValidateOptions, SealValidationResult } from './verify/validate.js';
+export type { SealDnsOverride, SealStatus,SealValidateOptions, SealValidationResult } from './verify/validate.js';
 
 /** Validator API: `seal.validateBuffer(...)` plus typed internals (`_`-prefixed). */
 export interface SealValidator {

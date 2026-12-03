@@ -5,17 +5,24 @@
  */
 import { b64decode, enc, u8 } from './bytes.js';
 import { dnsLookup, parseDNSTXT } from './dns.js';
+import { checkExternalFiles,type ExtFileReader, type ExtFileResult } from './ext.js';
 import { type SealRecordFields } from './parse.js';
 import { computeByteRanges } from './ranges.js';
 import { scanByFormat,type SealScanRecord } from './scan.js';
 import { decodeSig, mapDigestAlg, verifySignature } from './sig.js';
 
-/** Per-record options for {@link validateBuffer}. */
+/** Options for {@link validateBuffer}. */
 export interface SealValidateOptions {
   /** Raw DNS TXT string, pre-parsed fields object, or array of either. */
   dnsOverride?: string | SealDnsOverride | Array<string | SealDnsOverride>;
   /** Per-domain DNS overrides. Values follow dnsOverride rules. */
   dnsOverrideMap?: Record<string, string | SealDnsOverride | Array<string | SealDnsOverride>>;
+  /**
+   * File reader for `ext=` external-file entries (spec §External File
+   * Support). Node fs / browser fetch / test stub. Without one, records
+   * referencing external files report each entry `Inaccessible`.
+   */
+  externalFileReader?: ExtFileReader;
   /**
    * Upstream test seam (SEAL-JS parity): marks every record `valid: true` and
    * `auth: true` WITHOUT any signature verification. Never enable outside
@@ -37,6 +44,8 @@ export interface SealValidationResult {
   /** Signature authenticated (inline pk= path may authenticate without crypto). */
   auth: boolean;
   revoked: boolean;
+  /** Spec §Validation Status outcome (v1.2.12 taxonomy). */
+  status: SealStatus;
   domain: string;
   keyAlg: string;
   sigFormat: string;
@@ -50,6 +59,8 @@ export interface SealValidationResult {
   error: string | null;
   warnings: string[];
   fields: SealRecordFields;
+  /** External-file check results (spec §External File Support); set when the record references ext files and a reader was provided. */
+  externalFiles?: ExtFileResult[];
   /** DNS record that matched (when valid or revoked). */
   matchedDNS?: DnsParsedFields | null;
   /** Computed double digest, hex (debug). */
@@ -57,6 +68,24 @@ export interface SealValidationResult {
   /** Human-readable b= range description (debug). */
   byteDesc?: string;
 }
+
+/**
+ * Validation outcome taxonomy (spec v1.2.12 §Validation Status).
+ * `Valid/Unauthenticated` (exclusion beyond the format's minimum) is defined
+ * by the spec but not auto-detected: minimum exclusions are per-format
+ * (FORMATS.md) data the verifier does not model. `Invalid/Unauthenticated`
+ * fires when an exclusion covers part of the SEAL record itself.
+ */
+export type SealStatus =
+  | 'Valid'
+  | 'Valid/Suspect'
+  | 'Valid/Unauthenticated'
+  | 'Invalid/Malformed'
+  | 'Invalid/Tampered'
+  | 'Invalid/Revoked'
+  | 'Invalid/Unauthenticated'
+  | 'Unverifiable'
+  | 'Unattributable';
 
 export type SealValidatorResult = SealValidationResult[];
 
@@ -166,6 +195,26 @@ function isRevoked(sigdate: string | null, dnsFields: SealRecordFields): boolean
   return sigdate.substring(0, minLen) >= r.substring(0, minLen);
 }
 
+/** Spec §Validation Status `Valid/Suspect`: r= is a date that revokes the key AFTER signing. */
+function suspectDateRevoke(sigdate: string | null, dnsFields: SealRecordFields): boolean {
+  const r = dnsFields.r;
+  if (!sigdate || !r || r === '' || r === 'revoke' || !/^\d{8,14}$/.test(r)) {return false;}
+  const minLen = Math.min(sigdate.length, r.length);
+  return sigdate.substring(0, minLen) < r.substring(0, minLen);
+}
+
+/** Complement of the covered ranges within [0, fileLen), sorted. */
+function computeGaps(ranges: Array<[number, number]>, fileLen: number): Array<[number, number]> {
+  const gaps: Array<[number, number]> = [];
+  let cursor = 0;
+  for (const [s, e] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    if (s > cursor) {gaps.push([cursor, s]);}
+    if (e > cursor) {cursor = e;}
+  }
+  if (cursor < fileLen) {gaps.push([cursor, fileLen]);}
+  return gaps;
+}
+
 /**
  * Inline public-key authentication (mirrors SealInlineAuthenticate).
  * When a SEAL record has pk=, validate the signature using pk=, then check
@@ -204,6 +253,7 @@ async function validateOneRecord(
     valid: false, // crypto validated
     auth: false, // signature authenticated
     revoked: false,
+    status: 'Unverifiable',
     domain: f.d || '(unknown)',
     keyAlg: f.ka || 'rsa',
     sigFormat: f.sf || 'base64',
@@ -234,10 +284,12 @@ async function validateOneRecord(
   const { sigBytes, timestamp, error: sigErr } = decodeSig(f.s, f.sf);
   if (sigErr) {
     result.error = sigErr;
+    result.status = 'Invalid/Malformed';
     return result;
   }
   if (!sigBytes || sigBytes.length === 0) {
     result.error = 'empty signature';
+    result.status = 'Invalid/Malformed';
     return result;
   }
   result.timestamp = timestamp;
@@ -246,11 +298,30 @@ async function validateOneRecord(
   const { ranges, error: rangeErr } = computeByteRanges(f.b || '~S,s~', fileLen, sigValStart, sigValEnd, prevStart, prevEnd);
   if (rangeErr) {
     result.error = rangeErr;
+    result.status = 'Invalid/Malformed';
     return result;
   }
   if (!ranges || ranges.length === 0) {
     result.error = 'no bytes to hash (empty range)';
+    result.status = 'Invalid/Malformed';
     return result;
+  }
+
+  // Spec §Validation Status: an exclusion range covering part of the SEAL
+  // record itself (other than the signature) is a hard error — those field
+  // bytes could be altered without detection. (Exclusions beyond the minimum
+  // — Valid/Unauthenticated — are NOT auto-detected: knowing each format's
+  // minimum exclusion (e.g. PNG CRC) requires FORMATS.md data we don't model.)
+  const recStart = rec.recStart;
+  const recAbsEnd = rec.recStart + rec.recEnd;
+  for (const [gs, ge] of computeGaps(ranges, fileLen)) {
+    const coversRecord =
+      Math.max(gs, recStart) < Math.min(ge, sigValStart) || Math.max(gs, sigValEnd) < Math.min(ge, recAbsEnd);
+    if (coversRecord) {
+      result.error = 'exclusion range covers part of the SEAL record';
+      result.status = 'Invalid/Unauthenticated';
+      return result;
+    }
   }
 
   // Convert range (f.b) to bytes and text
@@ -305,6 +376,7 @@ async function validateOneRecord(
   const hashAlg = mapDigestAlg(da);
   if (!hashAlg) {
     result.error = `Unknown digest algorithm: ${da}`;
+    result.status = 'Invalid/Malformed';
     return result;
   }
 
@@ -312,6 +384,7 @@ async function validateOneRecord(
   // closed with the explicit why instead of letting crypto.subtle throw.
   if (hashAlg === 'SHA-224') {
     result.error = 'Verification error: WebCrypto has no SHA-224 (da=sha224 records are unverifiable)';
+    result.status = 'Unverifiable';
     return result;
   }
 
@@ -339,6 +412,7 @@ async function validateOneRecord(
   // 7. ── DNS lookup and matching ──────────────────────────────
   if (!f.d) {
     result.error = 'No domain (d=) in SEAL record';
+    result.status = 'Invalid/Malformed';
     return result;
   }
 
@@ -372,6 +446,7 @@ async function validateOneRecord(
 
   if (!dnsRecords || dnsRecords.length === 0) {
     result.error = `No SEAL DNS record found for ${dnsName}`;
+    result.status = 'Unverifiable';
     return result;
   }
 
@@ -391,6 +466,7 @@ async function validateOneRecord(
     // Check r= / p=revoke revocation BEFORE attempting crypto
     if (isRevoked(timestamp, dns)) {
       result.revoked = true;
+      result.status = 'Invalid/Revoked';
       result.error = dns.p === 'revoke' || dns.r === 'revoke' || dns.r === '' ? 'domain default revoke' : 'public key revoked';
       result.matchedDNS = dns;
       return result;
@@ -462,17 +538,28 @@ async function validateOneRecord(
     if (!isInline) {result.auth = true;}
     result.error = null;
     result.matchedDNS = dns;
+    if (!result.auth) {
+      // Inline pk= validated cryptographically but the key is not bound to the domain.
+      result.status = 'Unattributable';
+    } else if (suspectDateRevoke(timestamp, dns)) {
+      result.status = 'Valid/Suspect';
+      warnings.push('key was date-revoked after signing — corroborate against an independent proof of existence');
+    } else {
+      result.status = 'Valid';
+    }
     return result;
   }
 
   // No DNS record matched
   if (globalRevoke) {
     result.revoked = true;
+    result.status = 'Invalid/Revoked';
     result.error = globalRevoke;
     result.matchedDNS = globalRevokeDns;
   } else {
     // Only reached with valid=false: the valid=true path returns early above.
     result.error = lastError || 'could not validate against any DNS record';
+    result.status = lastError === 'signature mismatch' ? 'Invalid/Tampered' : 'Unverifiable';
     result.matchedDNS = lastErrorDns;
   }
   return result;
@@ -492,6 +579,7 @@ export async function validateBuffer(buffer: ArrayBuffer | Uint8Array, filename?
         valid: false,
         auth: false,
         revoked: false,
+        status: 'Unverifiable',
         domain: '',
         keyAlg: '',
         sigFormat: '',
@@ -514,6 +602,17 @@ export async function validateBuffer(buffer: ArrayBuffer | Uint8Array, filename?
     r.filename = filename || '(unknown)';
     r.recordIndex = i + 1;
     r.recordCount = recs.length;
+
+    // External files (spec §External File Support): check when the record
+    // references any and the caller supplied a reader.
+    const fieldKeys = Object.keys(rec.fields);
+    if (opts.externalFileReader && fieldKeys.some((k) => k.startsWith('ext.') || k.startsWith('extd.'))) {
+      r.externalFiles = await checkExternalFiles(rec.fields, opts.externalFileReader, rec.duplicateFields);
+      if (!r.valid || r.revoked) {
+        r.warnings.push('SEAL signature is invalid. External files are unverifiable.');
+      }
+    }
+
     results.push(r);
 
     // Update previous-sig pointer for the next iteration
