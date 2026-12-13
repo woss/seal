@@ -1,3 +1,8 @@
+## [1.1.1](https://github.com/woss/seal/compare/v1.1.0...v1.1.1) (2026-12-13)
+
+### Bug Fixes
+
+* fix(ci): pin npm 11, drop jsr --verbose — unbreak v1.1.0 release ([735b3d8](https://github.com/woss/seal/commit/735b3d8138cba0aef5ec475656fbe8b82d76e4c2))
 ## [1.1.0](https://github.com/woss/seal/compare/v1.0.0...v1.1.0) (2026-12-13)
 
 ### Features
