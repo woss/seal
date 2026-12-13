@@ -4,7 +4,7 @@ SEAL (Secure Evidence Attribution Label) v1 for TypeScript/JavaScript — **sign
 
 SEAL is an open standard for binding attribution and authentication to media: a compact
 DKIM-model record (`<seal … />`) embedded in the file or shipped as a sidecar, authenticated
-by a public key published in DNS TXT. Spec: [SEAL v1.2.12](https://github.com/hackerfactor/SEAL/blob/main/SPECIFICATION.md)
+by a public key published in DNS TXT. Spec: [SEAL v1.2.12](https://github.com/hackerfactor/SEAL/blob/master/SPECIFICATION.md)
 by [Hacker Factor](https://www.hackerfactor.com/).
 
 The upstream JavaScript implementation ([hackerfactor/SEAL-JS](https://github.com/hackerfactor/SEAL-JS))

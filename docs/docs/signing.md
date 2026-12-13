@@ -42,3 +42,15 @@ The text sidecar is anchored to start-of-file and the signature value
 Records carry `sf=date:<fmt>` and use the spec's double digest —
 `ts ":" [id ":"] sha256(bytes)` — signed with the private key
 (ECDSA P-256 or RSA; signature emitted hex or base64).
+
+## External files & multi-file signing
+
+For unbundled multi-file formats (spec §External File Support), pass
+`extraFields` to `sealSign`: a flat map of additional record attributes, e.g.
+`exta: 'sha256:base64'`, `'ext.data': 'companion.dat'`,
+`'extd.data': (await digestExtFile(data, 'sha256:base64')).digest`. Compute the
+`extd` digests with `digestExtFile` (base64 or hex per the `exta` encoding).
+Keys follow the spec's field-name grammar (`[A-Za-z][A-Za-z0-9._+-]*`) and may
+not shadow the fields `sealSign` emits. Typical shape: sign a sidecar file
+(text container) whose record covers the manifest plus `ext.` entries for each
+data file.

@@ -3,7 +3,7 @@
 SEAL (Secure Evidence Attribution Label) v1 implementation: pure TypeScript
 signer + native TypeScript verifier (a port of the upstream SEAL-JS validator,
 itself mirroring the C reference). Spec:
-[SEAL v1.2.12 SPECIFICATION.md](https://github.com/hackerfactor/SEAL/blob/main/SPECIFICATION.md).
+[SEAL v1.2.12 SPECIFICATION.md](https://github.com/hackerfactor/SEAL/blob/master/SPECIFICATION.md).
 
 The package is standalone (`@woss/seal-ts`, GitHub `woss/seal`, MIT): no
 vendored or generated third-party code ships in it.
