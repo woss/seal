@@ -69,8 +69,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 26
+      # Pin npm 11: npm 12 (latest since 2026-12) breaks OIDC trusted
+      # publishing with ENEEDAUTH (v1.1.0 release run 49090829177).
       - name: Upgrade npm (trusted publishing needs >= 11.5.1)
-        run: npm install -g npm@latest
+        run: npm install -g npm@11
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Publish package
@@ -99,8 +101,9 @@ jobs:
         with:
           node-version: 26
       - run: pnpm install --frozen-lockfile
+      # No --verbose: removed in newer jsr CLI versions; jsr@latest floats.
       - name: Publish to JSR
-        run: npx jsr@latest publish --verbose
+        run: npx jsr@latest publish
 
   github-release:
     needs: gates
