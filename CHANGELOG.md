@@ -1,3 +1,8 @@
+## [1.1.0](https://github.com/woss/seal/compare/v1.0.0...v1.1.0) (2026-12-13)
+
+### Features
+
+* feat: spec 1.2.12 parity — ext=/multi-file support and validation-status taxonomy ([a74d37f](https://github.com/woss/seal/commit/a74d37faa54d33c64fbacf85d3e47b0db11fc957))
 ## [1.0.0](https://github.com/woss/seal/compare/v0.3.0...v1.0.0) (2026-11-13)
 
 ### Bug Fixes
